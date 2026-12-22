@@ -1,0 +1,125 @@
+
+import os
+import json
+import subprocess
+import asyncio
+import requests
+from pathlib import Path
+import anthropic
+import edge_tts
+
+OUT = Path("output")
+OUT.mkdir(exist_ok=True)
+
+def create_script():
+    client = anthropic.Anthropic(
+        api_key=os.environ["ANTHROPIC_API_KEY"]
+    )
+
+    response = client.messages.create(
+        model=os.getenv("CLAUDE_MODEL", "claude-3-5-haiku-latest"),
+        max_tokens=1000,
+        messages=[{
+            "role": "user",
+            "content": """
+Buat satu naskah YouTube Shorts bahasa Indonesia.
+Tema fakta unik, sains, sejarah, atau misteri dunia.
+Durasi sekitar 40 detik.
+Gunakan fakta yang bisa diverifikasi.
+Kembalikan JSON saja:
+{
+"title": "judul",
+"script": "naskah",
+"search": "kata pencarian video dalam bahasa Inggris",
+"description": "deskripsi dan hashtag"
+}
+"""
+        }]
+    )
+
+    raw = response.content[0].text.strip()
+    raw = raw.replace("```json", "").replace("```", "").strip()
+    return json.loads(raw)
+
+def download_video(query):
+    headers = {
+        "Authorization": os.environ["PEXELS_API_KEY"]
+    }
+
+    response = requests.get(
+        "https://api.pexels.com/videos/search",
+        headers=headers,
+        params={
+            "query": query,
+            "per_page": 5,
+            "orientation": "portrait"
+        },
+        timeout=40
+    )
+    response.raise_for_status()
+
+    videos = response.json()["videos"]
+    if not videos:
+        raise Exception("Video pendukung tidak ditemukan")
+
+    files = videos[0]["video_files"]
+    files.sort(
+        key=lambda x: (x.get("width", 0) * x.get("height", 0)),
+        reverse=True
+    )
+
+    url = files[0]["link"]
+    data = requests.get(url, timeout=90)
+    data.raise_for_status()
+
+    path = OUT / "background.mp4"
+    path.write_bytes(data.content)
+    return path
+
+async def create_voice(script):
+    voice = edge_tts.Communicate(
+        script,
+        "id-ID-GadisNeural"
+    )
+    await voice.save(str(OUT / "voice.mp3"))
+
+def render_video():
+    subprocess.run([
+        "ffmpeg", "-y",
+        "-stream_loop", "-1",
+        "-i", str(OUT / "background.mp4"),
+        "-i", str(OUT / "voice.mp3"),
+        "-t", "60",
+        "-vf",
+        "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30",
+        "-map", "0:v:0",
+        "-map", "1:a:0",
+        "-shortest",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        "-c:a", "aac",
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        str(OUT / "shortsvision.mp4")
+    ], check=True)
+
+def main():
+    data = create_script()
+
+    (OUT / "content.json").write_text(
+        json.dumps(data, ensure_ascii=False, indent=2),
+        encoding="utf-8"
+    )
+
+    download_video(data["search"])
+
+    asyncio.run(create_voice(data["script"]))
+
+    render_video()
+
+    print("VIDEO DRAFT BERHASIL DIBUAT")
+    print(data["title"])
+
+if __name__ == "__main__":
+    main()
