@@ -34,7 +34,16 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       
-        run: python main.py
+        run: |
+          echo "Mencari main.py..."
+          ls -la
+          MAIN_FILE=$(find . -type f -name "main.py" -print -quit)
+          if [ -z "$MAIN_FILE" ]; then
+            echo "ERROR: main.py tidak ditemukan"
+            exit 1
+          fi
+          echo "Menjalankan: $MAIN_FILE"
+          python "$MAIN_FILE"
 
       - name: Simpan hasil video
         if: always()
